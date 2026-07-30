@@ -1,114 +1,83 @@
-import {
-	Editor,
-	MarkdownView,
-	MarkdownFileInfo,
-	Modal,
-	Notice,
-	Plugin,
-} from 'obsidian';
-import {
-	DEFAULT_SETTINGS,
-	MyPluginSettings,
-	SampleSettingTab,
-} from './settings';
+import { Plugin } from 'obsidian';
+import { exec } from 'child_process';
+import { promisify } from 'util';
 
-// Remember to rename these classes and interfaces!
+const execAsync = promisify(exec);
 
-export default class MyPlugin extends Plugin {
-	settings!: MyPluginSettings;
-
-	async onload() {
-		await this.loadSettings();
-
-		// This creates an icon in the left ribbon.
-		this.addRibbonIcon('dice', 'Sample', (_evt: MouseEvent) => {
-			// Called when the user clicks the icon.
-			new Notice('This is a notice!');
-		});
-
-		// This adds a status bar item to the bottom of the app. Does not work on mobile apps.
-		const statusBarItemEl = this.addStatusBarItem();
-		statusBarItemEl.setText('Status bar text');
-
-		// This adds a simple command that can be triggered anywhere
-		this.addCommand({
-			id: 'open-modal-simple',
-			name: 'Open modal (simple)',
-			callback: () => {
-				new SampleModal(this.app).open();
-			},
-		});
-		// This adds an editor command that can perform some operation on the current editor instance
-		this.addCommand({
-			id: 'replace-selected',
-			name: 'Replace selected content',
-			editorCallback: (
-				editor: Editor,
-				_ctx: MarkdownView | MarkdownFileInfo,
-			) => {
-				editor.replaceSelection('Sample editor command');
-			},
-		});
-		// This adds a complex command that can check whether the current state of the app allows execution of the command
-		this.addCommand({
-			id: 'open-modal-complex',
-			name: 'Open modal (complex)',
-			checkCallback: (checking: boolean) => {
-				// Conditions to check
-				const markdownView =
-					this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (markdownView) {
-					// If checking is true, we're simply "checking" if the command can be run.
-					// If checking is false, then we want to actually perform the operation.
-					if (!checking) {
-						new SampleModal(this.app).open();
-					}
-
-					// This command will only show up in Command Palette when the check function returns true
-					return true;
-				}
-				return false;
-			},
-		});
-
-		// This adds a settings tab so the user can configure various aspects of the plugin
-		this.addSettingTab(new SampleSettingTab(this.app, this));
-
-		// If the plugin hooks up any global DOM events (on parts of the app that doesn't belong to this plugin)
-		// Using this function will automatically remove the event listener when this plugin is disabled.
-		this.registerDomEvent(activeDocument, 'click', (_evt: MouseEvent) => {
-			new Notice('Click');
-		});
-
-		// When registering intervals, this function will automatically clear the interval when the plugin is disabled.
-		this.registerInterval(
-			window.setInterval(() => console.log('setInterval'), 5 * 60 * 1000),
-		);
-	}
-
-	onunload() {}
-
-	async loadSettings() {
-		this.settings = Object.assign(
-			{},
-			DEFAULT_SETTINGS,
-			(await this.loadData()) as Partial<MyPluginSettings>,
-		);
-	}
-
-	async saveSettings() {
-		await this.saveData(this.settings);
-	}
+interface AccentColor {
+	r: number;
+	g: number;
+	b: number;
 }
 
-class SampleModal extends Modal {
-	onOpen() {
-		const { contentEl } = this;
-		contentEl.setText('Woah!');
+export default class WindowsAccentSyncPlugin extends Plugin {
+	private pollInterval: number | null = null;
+	private lastColor: string | null = null;
+
+	async onload() {
+		console.log('Windows Accent Sync: loading');
+
+		// Apply immediately on startup
+		await this.syncAccentColor();
+
+		// Add a manual command in case someone wants to force-refresh
+		this.addCommand({
+			id: 'sync-windows-accent-color',
+			name: 'Sync Windows accent color now',
+			callback: () => this.syncAccentColor(),
+		});
 	}
 
-	onClose() {
-		const { contentEl } = this;
-		contentEl.empty();
+	onunload() {
+		console.log('Windows Accent Sync: unloading');
+		if (this.pollInterval !== null) {
+			window.clearInterval(this.pollInterval);
+		}
+	}
+
+	private async getWindowsAccentColor(): Promise<AccentColor | null> {
+		try {
+			const { stdout } = await execAsync(
+				'powershell -Command "Get-ItemProperty -Path \'HKCU:\\Software\\Microsoft\\Windows\\DWM\' -Name AccentColor | Select-Object -ExpandProperty AccentColor"'
+			);
+
+			const raw = parseInt(stdout.trim(), 10);
+			if (isNaN(raw)) return null;
+
+			// Windows stores this as ABGR, not ARGB — reverse the byte order
+			const b = (raw >> 16) & 0xff;
+			const g = (raw >> 8) & 0xff;
+			const r = raw & 0xff;
+
+			return { r, g, b };
+		} catch (err) {
+			console.error('Windows Accent Sync: failed to read registry', err);
+			return null;
+		}
+	}
+
+	private async syncAccentColor() {
+		const color = await this.getWindowsAccentColor();
+		if (!color) return;
+
+		const colorString = `rgb(${color.r}, ${color.g}, ${color.b})`;
+
+		// Skip if unchanged, no need to touch the DOM
+		if (colorString === this.lastColor) return;
+		this.lastColor = colorString;
+
+		console.log('Windows Accent Sync: applying', colorString);
+
+		document.body.style.setProperty('--interactive-accent', colorString);
+		document.body.style.setProperty('--interactive-accent-hover', this.shade(color, -10));
+		document.body.style.setProperty('--text-accent', colorString);
+		document.body.style.setProperty('--text-accent-hover', this.shade(color, -10));
+	}
+
+	// Simple darken/lighten helper for hover states
+	private shade({ r, g, b }: AccentColor, percent: number): string {
+		const adjust = (val: number) =>
+			Math.max(0, Math.min(255, Math.round(val + (val * percent) / 100)));
+		return `rgb(${adjust(r)}, ${adjust(g)}, ${adjust(b)})`;
 	}
 }
